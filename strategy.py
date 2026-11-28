@@ -128,6 +128,7 @@ class FundingRateArbitrageStrategy(Strategy):
                     self.trading_state = Discover()
             case Discover():
                 oppotunity = self.get_best_oppotunity()
+                self.log.info("Found oppotunity: {oppotunity}")
                 if oppotunity and (
                     0
                     < oppotunity.next_funding_ns - funding_rate.ts_event
@@ -189,6 +190,10 @@ class FundingRateArbitrageStrategy(Strategy):
                     settlement_ns=settlement_ns,
                 )
 
+                self.log.info(
+                    "Start arbitrage: LONG: {long_instrument_id} - SHORT: {short_instrument_id} - TARGET: {target}"
+                )
+
             case Hedge(
                 long_instrument_id,
                 short_instrument_id,
@@ -236,6 +241,7 @@ class FundingRateArbitrageStrategy(Strategy):
                     self.unsubscribe_quotes(long_instrument_id)
                     self.unsubscribe_quotes(short_instrument_id)
                     self.trading_state = Discover()
+                    self.log.info("Position closed. Change to Discover")
             case _:
                 self.log.error("Position closed but state is not `Closing`")
 
@@ -357,6 +363,7 @@ class FundingRateArbitrageStrategy(Strategy):
                     and short_upnl
                     and long_upnl.as_decimal() + short_upnl.as_decimal() > 0
                 ):
+                    self.log.info("Take profit")
                     long_size, short_size = self.calculate_hedge_size(
                         long_instrument_id, short_instrument_id, Decimal(0), max_hedge
                     )
