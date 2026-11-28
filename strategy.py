@@ -350,6 +350,8 @@ class FundingRateArbitrageStrategy(Strategy):
                 long_upnl = self.portfolio.unrealized_pnl(long_instrument_id)
                 short_upnl = self.portfolio.unrealized_pnl(short_instrument_id)
 
+                self.log.info(f"long_upnl: {long_upnl}; short_upnl: {short_upnl}")
+
                 if force_close or (
                     long_upnl
                     and short_upnl

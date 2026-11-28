@@ -68,7 +68,11 @@ async def main():
         .build()
     )
 
-    config = FundingRateArbitrageStrategyConfig(open_before_mins=5, log_command=False)
+    config = FundingRateArbitrageStrategyConfig(
+        open_before_mins=5,
+        log_command=False,
+        log_event=False,
+    )
     strategy = FundingRateArbitrageStrategy(config)
     node.add_strategy(strategy)
 
