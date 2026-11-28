@@ -170,7 +170,7 @@ class FundingRateArbitrageStrategy(Strategy):
                     return
 
                 notional = min(
-                    self.config.min_notional,
+                    self.config.notional,
                     bybit_free_usdt.as_decimal() * Decimal("0.9"),
                     binance_free_usdt.as_decimal() * Decimal("0.9"),
                 )
