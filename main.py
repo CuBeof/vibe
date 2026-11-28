@@ -36,7 +36,7 @@ async def main():
             BinanceDataClientFactory(),
             BinanceDataClientConfig(
                 product_type=BinanceProductType.USD_M,
-                environment=BinanceEnvironment.DEMO,
+                environment=BinanceEnvironment.LIVE,
             ),
         )
         .add_exec_client(
@@ -45,7 +45,7 @@ async def main():
             BinanceExecutionClientConfig(
                 account_id=AccountId.from_str("BINANCE-ACCOUNT-001"),
                 product_type=BinanceProductType.USD_M,
-                environment=BinanceEnvironment.DEMO,
+                environment=BinanceEnvironment.LIVE,
             ),
         )
         .add_data_client(
@@ -53,7 +53,7 @@ async def main():
             BybitDataClientFactory(),
             BybitDataClientConfig(
                 product_types=[BybitProductType.LINEAR],
-                environment=BybitEnvironment.DEMO,
+                environment=BybitEnvironment.MAINNET,
             ),
         )
         .add_exec_client(
@@ -62,7 +62,7 @@ async def main():
             BybitExecutionClientConfig(
                 account_id=AccountId.from_str("BYBIT-ACCOUNT-001"),
                 product_types=[BybitProductType.LINEAR],
-                environment=BybitEnvironment.DEMO,
+                environment=BybitEnvironment.MAINNET,
             ),
         )
         .build()
