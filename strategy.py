@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from decimal import Decimal
+from enum import Enum
 from typing import TYPE_CHECKING, Final
 
 from nautilus_trader.model import (
@@ -23,12 +24,32 @@ from config import FundingRateArbitrageStrategyConfig
 NS: Final[int] = 1_000_000_000
 
 
+class MonitorDirection(Enum):
+    OPEN = "OPEN"
+    CLOSE = "CLOSE"
+    NONE = "NONE"
+
+
 @dataclass
 class Oppotunity:
     long_instrument_id: InstrumentId
     short_instrument_id: InstrumentId
     rate: Decimal
     next_funding_ns: int
+
+
+@dataclass(frozen=True)
+class Context:
+    long_instrument_id: InstrumentId
+    short_instrument_id: InstrumentId
+    long_min_quantity: Decimal
+    short_min_quantity: Decimal
+    long_min_notional: Decimal
+    short_min_notional: Decimal
+    initial_target: Decimal
+    max_hedge: Decimal
+    settlement_ns: int
+    size_precision: int
 
 
 @dataclass(frozen=True)
@@ -42,7 +63,7 @@ class Discover:
 
 
 @dataclass(frozen=True)
-class Prepare:
+class Construct:
     long_instrument_id: InstrumentId
     short_instrument_id: InstrumentId
     settlement_ns: int
@@ -50,22 +71,28 @@ class Prepare:
 
 @dataclass(frozen=True)
 class Hedge:
-    long_instrument_id: InstrumentId
-    short_instrument_id: InstrumentId
+    context: Context
     target: Decimal
-    max_hedge: Decimal
-    settlement_ns: int
+    reduce_only: bool = False
+    max_hedge: Decimal | None = None
 
 
 @dataclass(frozen=True)
-class Close:
-    long_instrument_id: InstrumentId
-    short_instrument_id: InstrumentId
-    max_hedge: Decimal
-    force_close: bool = False
+class Monitor:
+    context: Context
+    direction: MonitorDirection
 
 
-type TradingState = Warmup | Discover | Prepare | Hedge | Close
+@dataclass(frozen=True)
+class Cleanup:
+    context: Context
+
+
+type TradingState = Warmup | Discover | Construct | Hedge | Monitor | Cleanup
+
+
+def epsilon_eq(lhs, rhs, epsilon) -> bool:
+    return -epsilon <= lhs - rhs <= epsilon
 
 
 class FundingRateArbitrageStrategy(Strategy):
@@ -115,33 +142,17 @@ class FundingRateArbitrageStrategy(Strategy):
             self.subscribe_funding_rates(bybit_instrument_id)
 
     def on_quote(self, quote: QuoteTick) -> None:
-        self.maintain_position()
-
-    def on_funding_rate(self, funding_rate: FundingRateUpdate) -> None:
         match self.trading_state:
-            case Warmup():
-                for binance_id, bybit_id in self.config.instrument_ids:
-                    binance_funding = self.cache.funding_rate(binance_id)
-                    bybit_funding = self.cache.funding_rate(bybit_id)
-                    if binance_funding is None or bybit_funding is None:
-                        return
-                    self.trading_state = Discover()
-            case Discover():
-                oppotunity = self.get_best_oppotunity()
-                self.log.info(f"Found oppotunity: {oppotunity}")
-                if oppotunity and (
-                    0
-                    < oppotunity.next_funding_ns - funding_rate.ts_event
-                    < self.config.open_before_mins * 60 * NS
-                ):
-                    self.subscribe_quotes(oppotunity.long_instrument_id)
-                    self.subscribe_quotes(oppotunity.short_instrument_id)
-                    self.trading_state = Prepare(
-                        oppotunity.long_instrument_id,
-                        oppotunity.short_instrument_id,
-                        oppotunity.next_funding_ns,
-                    )
-            case Prepare(long_instrument_id, short_instrument_id, settlement_ns):
+            case Construct(long_instrument_id, short_instrument_id, settlement_ns):
+                long_quote = self.cache.quote(long_instrument_id)
+                short_quote = self.cache.quote(short_instrument_id)
+
+                if long_quote is None or short_quote is None:
+                    return
+
+                long_instrument = self.instrument(long_instrument_id)
+                short_instrument = self.instrument(short_instrument_id)
+
                 bybit_account = self.portfolio.account(Venue("BYBIT"))
                 if bybit_account is None:
                     return
@@ -170,80 +181,200 @@ class FundingRateArbitrageStrategy(Strategy):
                     self.shutdown_system("BINANCE notional is not engough")
                     return
 
+                long_size_precision = long_instrument.size_precision
+                short_size_precision = short_instrument.size_precision
+                size_precision = min(long_size_precision, short_size_precision)
+
                 notional = min(
                     self.config.notional,
                     bybit_free_usdt.as_decimal() * Decimal("0.9"),
                     binance_free_usdt.as_decimal() * Decimal("0.9"),
                 )
                 hedge_parameters = self.calculate_hedge_parameters(
-                    long_instrument_id, short_instrument_id, notional
+                    long_quote=long_quote,
+                    short_quote=short_quote,
+                    notional=notional,
+                    size_precision=size_precision,
                 )
+
                 if hedge_parameters is None:
                     return
 
                 target, max_hedge = hedge_parameters
-                self.trading_state = Hedge(
+
+                if long_instrument.min_quantity:
+                    long_min_quantity = long_instrument.min_quantity.as_decimal()
+                else:
+                    long_min_quantity = Decimal(0)
+
+                if short_instrument.min_quantity:
+                    short_min_quantity = short_instrument.min_quantity.as_decimal()
+                else:
+                    short_min_quantity = Decimal(0)
+
+                if long_instrument.min_notional:
+                    long_min_notional = long_instrument.min_notional.as_decimal()
+                else:
+                    long_min_notional = Decimal(0)
+
+                if short_instrument.min_notional:
+                    short_min_notional = short_instrument.min_notional.as_decimal()
+                else:
+                    short_min_notional = Decimal(0)
+
+                context = Context(
                     long_instrument_id=long_instrument_id,
                     short_instrument_id=short_instrument_id,
-                    target=target,
+                    long_min_quantity=long_min_quantity,
+                    short_min_quantity=short_min_quantity,
+                    long_min_notional=long_min_notional,
+                    short_min_notional=short_min_notional,
+                    initial_target=target,
                     max_hedge=max_hedge,
                     settlement_ns=settlement_ns,
+                    size_precision=size_precision,
+                )
+                self.trading_state = Monitor(
+                    context=context,
+                    direction=MonitorDirection.OPEN,
                 )
 
                 self.log.info(
                     f"Start arbitrage: LONG: {long_instrument_id} - SHORT: {short_instrument_id} - TARGET: {target}"
                 )
 
-            case Hedge(
-                long_instrument_id,
-                short_instrument_id,
-                target,
-                max_hedge,
-                settlement_ns,
-            ):
-                if (
-                    funding_rate.ts_event - settlement_ns
-                    > self.config.force_close_taker_after_mins * 60 * NS
-                ):
-                    self.cancel_all_orders(long_instrument_id)
-                    self.cancel_all_orders(short_instrument_id)
-                    self.close_all_positions(long_instrument_id)
-                    self.close_all_positions(short_instrument_id)
-                elif (
-                    funding_rate.ts_event - settlement_ns
-                    > self.config.force_close_after_mins * 60 * NS
-                ):
-                    self.cancel_all_orders(long_instrument_id)
-                    self.cancel_all_orders(short_instrument_id)
-                    self.trading_state = Close(
-                        long_instrument_id,
-                        short_instrument_id,
-                        max_hedge=max_hedge,
-                        force_close=True,
-                    )
-                elif (
-                    funding_rate.ts_event - self.config.close_after_mins * 60 * NS
-                    > settlement_ns
-                ):
-                    self.cancel_all_orders(long_instrument_id)
-                    self.cancel_all_orders(short_instrument_id)
-                    self.trading_state = Close(
-                        long_instrument_id, short_instrument_id, max_hedge
-                    )
+            case Monitor(context, direction):
+                match direction:
+                    case MonitorDirection.OPEN:
+                        self.trading_state = Hedge(context, context.initial_target)
+                    case MonitorDirection.CLOSE:
+                        is_long_flat = self.portfolio.is_net_flat(
+                            context.long_instrument_id
+                        )
+                        is_short_flat = self.portfolio.is_net_flat(
+                            context.short_instrument_id
+                        )
+                        if is_long_flat and not is_short_flat:
+                            self.close_all_positions(context.short_instrument_id)
+                            self.trading_state = Discover()
+                            return
+                        elif is_short_flat and not is_long_flat:
+                            self.close_all_positions(context.long_instrument_id)
+                            self.trading_state = Discover()
+                            return
+                        elif is_long_flat and is_short_flat:
+                            self.trading_state = Discover()
+                            return
 
-    def on_position_closed(self, event: PositionClosed) -> None:
+                        if (
+                            quote.ts_event - context.settlement_ns
+                            > self.config.force_close_taker_after_mins * 60 * NS
+                        ):
+                            self.cancel_all_orders(context.long_instrument_id)
+                            self.cancel_all_orders(context.short_instrument_id)
+                            self.close_all_positions(context.long_instrument_id)
+                            self.close_all_positions(context.short_instrument_id)
+
+                        elif (
+                            quote.ts_event - context.settlement_ns
+                            > self.config.force_close_after_mins * 60 * NS
+                        ):
+                            self.trading_state = Hedge(
+                                context, Decimal(0), reduce_only=True
+                            )
+
+                        elif (
+                            quote.ts_event - context.settlement_ns
+                            > self.config.close_after_mins * 60 * NS
+                        ):
+                            long_net_position = self.portfolio.net_position(
+                                context.long_instrument_id
+                            )
+                            short_net_position = self.portfolio.net_position(
+                                context.short_instrument_id
+                            )
+                            long_upnl = self.portfolio.unrealized_pnl(
+                                context.long_instrument_id
+                            )
+                            short_upnl = self.portfolio.unrealized_pnl(
+                                context.short_instrument_id
+                            )
+
+                            if long_upnl is None or short_upnl is None:
+                                self.cancel_all_orders(context.long_instrument_id)
+                                self.cancel_all_orders(context.short_instrument_id)
+                                self.close_all_positions(context.long_instrument_id)
+                                self.close_all_positions(context.short_instrument_id)
+                                return
+
+                            if long_upnl.as_decimal() + short_upnl.as_decimal():
+                                min_position = min(
+                                    abs(long_net_position), abs(short_net_position)
+                                )
+                                next_target = (
+                                    min_position
+                                    - context.initial_target * Decimal("0.2")
+                                )
+                                target = Quantity.from_decimal_dp(
+                                    next_target, context.size_precision
+                                )
+                                self.trading_state = Hedge(
+                                    context,
+                                    target.as_decimal(),
+                                    reduce_only=True,
+                                    max_hedge=context.initial_target,
+                                )
+
+            case Hedge(context, target, reduce_only, max_hedge):
+                long_position = self.portfolio.net_position(context.long_instrument_id)
+                short_position = self.portfolio.net_position(
+                    context.short_instrument_id
+                )
+                if epsilon_eq(
+                    abs(long_position), target, context.long_min_quantity
+                ) and epsilon_eq(
+                    abs(short_position), target, context.short_min_quantity
+                ):
+                    self.trading_state = Monitor(context, MonitorDirection.CLOSE)
+                    return
+
+                hedge_size = context.max_hedge
+                if max_hedge:
+                    hedge_size = max_hedge
+                long_size, short_size = self.calculate_hedge_size(
+                    context.long_instrument_id,
+                    context.short_instrument_id,
+                    target,
+                    hedge_size,
+                )
+                self.chase_limit(context.long_instrument_id, long_size, reduce_only)
+                self.chase_limit(context.short_instrument_id, short_size, reduce_only)
+
+    def on_funding_rate(self, funding_rate: FundingRateUpdate) -> None:
         match self.trading_state:
-            case Close(long_instrument_id, short_instrument_id):
-                long_position = self.portfolio.net_position(long_instrument_id)
-                short_position = self.portfolio.net_position(short_instrument_id)
-
-                if long_position == short_position == 0:
-                    self.unsubscribe_quotes(long_instrument_id)
-                    self.unsubscribe_quotes(short_instrument_id)
+            case Warmup():
+                for binance_id, bybit_id in self.config.instrument_ids:
+                    binance_funding = self.cache.funding_rate(binance_id)
+                    bybit_funding = self.cache.funding_rate(bybit_id)
+                    if binance_funding is None or bybit_funding is None:
+                        return
                     self.trading_state = Discover()
-                    self.log.info("Position closed. Change to Discover")
-            case _:
-                self.log.error("Position closed but state is not `Closing`")
+            case Discover():
+                oppotunity = self.get_best_oppotunity()
+                self.log.info(f"Found oppotunity: {oppotunity}")
+                if oppotunity and (
+                    0
+                    < oppotunity.next_funding_ns - funding_rate.ts_event
+                    < self.config.open_before_mins * 60 * NS
+                ):
+                    self.subscribe_quotes(oppotunity.long_instrument_id)
+                    self.subscribe_quotes(oppotunity.short_instrument_id)
+
+                    self.trading_state = Construct(
+                        oppotunity.long_instrument_id,
+                        oppotunity.short_instrument_id,
+                        oppotunity.next_funding_ns,
+                    )
 
     def instrument(self, instrument_id: InstrumentId) -> CryptoPerpetual:
         i = self.cache.instrument(instrument_id)
@@ -302,19 +433,11 @@ class FundingRateArbitrageStrategy(Strategy):
 
     def calculate_hedge_parameters(
         self,
-        long_instrument_id: InstrumentId,
-        short_instrument_id: InstrumentId,
+        long_quote: QuoteTick,
+        short_quote: QuoteTick,
+        size_precision: int,
         notional: Decimal,
     ) -> tuple[Decimal, Decimal] | None:
-        long_quote = self.cache.quote(long_instrument_id)
-        short_quote = self.cache.quote(short_instrument_id)
-        if long_quote is None or short_quote is None:
-            return
-        long_instrument = self.instrument(long_instrument_id)
-        short_instrument = self.instrument(short_instrument_id)
-        long_size_precision = long_instrument.size_precision
-        short_size_precision = short_instrument.size_precision
-        size_precision = min(long_size_precision, short_size_precision)
 
         long_price = long_quote.bid_price.as_decimal()
         short_price = short_quote.ask_price.as_decimal()
@@ -325,50 +448,6 @@ class FundingRateArbitrageStrategy(Strategy):
         max_hedge_quantity = self.config.max_hedge / price
         max_hedge_size = Quantity.from_decimal_dp(max_hedge_quantity, size_precision)
         return size.as_decimal(), max_hedge_size.as_decimal()
-
-    def maintain_position(self):
-        match self.trading_state:
-            case Hedge(
-                long_instrument_id,
-                short_instrument_id,
-                target,
-                max_hedge,
-                _settlement_ns,
-            ):
-                long_position = self.portfolio.net_position(long_instrument_id)
-                short_position = self.portfolio.net_position(short_instrument_id)
-                if long_position == -short_position == target:
-                    return
-
-                long_size, short_size = self.calculate_hedge_size(
-                    long_instrument_id,
-                    short_instrument_id,
-                    target,
-                    max_hedge,
-                )
-                self.chase_limit(long_instrument_id, long_size)
-                self.chase_limit(short_instrument_id, short_size)
-
-            case Close(long_instrument_id, short_instrument_id, max_hedge, force_close):
-                long_position = self.portfolio.net_position(long_instrument_id)
-                short_position = self.portfolio.net_position(short_instrument_id)
-
-                long_upnl = self.portfolio.unrealized_pnl(long_instrument_id)
-                short_upnl = self.portfolio.unrealized_pnl(short_instrument_id)
-
-                self.log.info(f"long_upnl: {long_upnl}; short_upnl: {short_upnl}")
-
-                if force_close or (
-                    long_upnl
-                    and short_upnl
-                    and long_upnl.as_decimal() + short_upnl.as_decimal() > 0
-                ):
-                    self.log.info("Take profit")
-                    long_size, short_size = self.calculate_hedge_size(
-                        long_instrument_id, short_instrument_id, Decimal(0), max_hedge
-                    )
-                    self.chase_limit(long_instrument_id, long_size, reduce_only=True)
-                    self.chase_limit(short_instrument_id, short_size, reduce_only=True)
 
     def calculate_hedge_size(
         self,
@@ -410,25 +489,25 @@ class FundingRateArbitrageStrategy(Strategy):
 
         if (
             long_instrument.min_quantity
-            and long_remaining < long_instrument.min_quantity.as_decimal()
+            and abs(long_remaining) < long_instrument.min_quantity.as_decimal()
         ) or (
             long_quote
             and long_instrument.min_notional
-            and long_remaining * long_quote.bid_price
+            and abs(long_remaining * long_quote.bid_price)
             < long_instrument.min_notional.as_decimal()
         ):
             long_delta += long_remaining
 
         if (
             short_instrument.min_quantity
-            and -short_remaining < short_instrument.min_quantity.as_decimal()
+            and abs(short_remaining) < short_instrument.min_quantity.as_decimal()
         ) or (
             short_quote
             and short_instrument.min_notional
-            and -short_remaining * short_quote.ask_price
+            and abs(short_remaining * short_quote.ask_price)
             < short_instrument.min_notional.as_decimal()
         ):
-            short_delta -= short_remaining
+            short_delta += short_remaining
 
         return long_delta, short_delta
 
