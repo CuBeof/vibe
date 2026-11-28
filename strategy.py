@@ -128,7 +128,7 @@ class FundingRateArbitrageStrategy(Strategy):
                     self.trading_state = Discover()
             case Discover():
                 oppotunity = self.get_best_oppotunity()
-                self.log.info("Found oppotunity: {oppotunity}")
+                self.log.info(f"Found oppotunity: {oppotunity}")
                 if oppotunity and (
                     0
                     < oppotunity.next_funding_ns - funding_rate.ts_event
@@ -191,7 +191,7 @@ class FundingRateArbitrageStrategy(Strategy):
                 )
 
                 self.log.info(
-                    "Start arbitrage: LONG: {long_instrument_id} - SHORT: {short_instrument_id} - TARGET: {target}"
+                    f"Start arbitrage: LONG: {long_instrument_id} - SHORT: {short_instrument_id} - TARGET: {target}"
                 )
 
             case Hedge(
