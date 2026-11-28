@@ -304,7 +304,7 @@ class FundingRateArbitrageStrategy(Strategy):
                                 self.close_all_positions(context.short_instrument_id)
                                 return
 
-                            if long_upnl.as_decimal() + short_upnl.as_decimal():
+                            if long_upnl.as_decimal() + short_upnl.as_decimal() > 0:
                                 min_position = min(
                                     abs(long_net_position), abs(short_net_position)
                                 )
