@@ -257,16 +257,13 @@ class FundingRateArbitrageStrategy(Strategy):
                         if is_long_flat and not is_short_flat:
                             self.close_all_positions(context.short_instrument_id)
                             self.trading_state = Discover()
-                            return
                         elif is_short_flat and not is_long_flat:
                             self.close_all_positions(context.long_instrument_id)
                             self.trading_state = Discover()
-                            return
                         elif is_long_flat and is_short_flat:
                             self.trading_state = Discover()
-                            return
 
-                        if (
+                        elif (
                             quote.ts_event - context.settlement_ns
                             > self.config.force_close_taker_after_mins * 60 * NS
                         ):
