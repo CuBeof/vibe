@@ -415,11 +415,10 @@ class FundingRateArbitrageStrategy(Strategy):
         reached = target_reached(
             long_position=positions[0], short_position=positions[1], target=state.target
         )
-        # Reconcile the actual book before issuing a new batch or leaving this state.
-        if any(self.has_inflight(i) for i in ids):
-            return
         orders = [self.open_orders(i) for i in ids]
         if reached:
+            if any(self.has_inflight(i) for i in ids):
+                return
             if any(orders):
                 for i, book in zip(ids, orders):
                     if book:
@@ -437,7 +436,7 @@ class FundingRateArbitrageStrategy(Strategy):
             or age >= self.config.force_close_taker_after_mins * MINUTE_NS
         ):
             for i, book in zip(ids, orders):
-                if book:
+                if book and not self.has_inflight(i):
                     self.cancel_all_orders(i)
             phase = MonitorPhase.MANAGING if state.reduce_only else MonitorPhase.OPENING
             self.monitor(Monitor(ctx, phase), now)
@@ -445,6 +444,8 @@ class FundingRateArbitrageStrategy(Strategy):
 
         if state.mode == ExecutionMode.TAKER:
             for i, position, book in zip(ids, positions, orders):
+                if self.has_inflight(i):
+                    continue
                 if any(order.order_type != OrderType.MARKET for order in book):
                     self.cancel_all_orders(i)
                 elif position and not book:
@@ -460,9 +461,8 @@ class FundingRateArbitrageStrategy(Strategy):
             target=state.target,
             max_hedge_qty=ctx.sizes.max_hedge_qty,
         )
-        # Finish the outstanding batch before adding exposure on either venue.
-        for i, delta, book in zip(ids, (deltas.long_delta, deltas.short_delta), orders):
-            if book or not any(orders):
+        for i, delta in zip(ids, (deltas.long_delta, deltas.short_delta)):
+            if not self.has_inflight(i):
                 self.chase_limit_order(i, delta, reduce_only=state.reduce_only)
 
     def chase_limit_order(
@@ -486,7 +486,7 @@ class FundingRateArbitrageStrategy(Strategy):
         instrument = self.get_perpetual(instrument_id)
         if orders:
             order = orders[0]
-            leaves = min(abs(delta), order.leaves_qty.as_decimal())
+            leaves = abs(delta)
             if price != order.price or leaves != order.leaves_qty.as_decimal():
                 total = order.filled_qty.as_decimal() + leaves
                 self.modify_order(

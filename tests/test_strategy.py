@@ -181,3 +181,49 @@ class FlowTests(unittest.TestCase):
         self.bot.modify_order.assert_called_once()
         Strategy.chase_limit_order(self.bot, "long", D(0), reduce_only=True)
         self.bot.cancel_all_orders.assert_called_once_with("long")
+
+    def test_rejected_leg_retries_while_other_leg_is_working(self):
+        self.positions.update(long=D(0), short=D(0))
+        self.books["short"] = [Mock()]
+        self.bot.trading_state = AdjustPositions(self.ctx, D(100), False)
+        for inflight in (False, True):
+            with self.subTest(other_leg_inflight=inflight):
+                self.bot.chase_limit_order.reset_mock()
+                self.bot.has_inflight.side_effect = lambda i: inflight and i == "short"
+                self.bot.advance(self.cycle.settlement_ns - 1)
+                self.bot.chase_limit_order.assert_any_call(
+                    "long", D(5), reduce_only=False
+                )
+                self.assertEqual(
+                    self.bot.chase_limit_order.call_count, 1 if inflight else 2
+                )
+
+    def test_long_partial_fill_increases_short_leaves(self):
+        self.positions.update(long=D(125), short=D(-100))
+        self.bot.trading_state = AdjustPositions(
+            Context(self.cycle, TradeSizes(D(200), D(50))), D(200), False
+        )
+        quote = self.bot.cache.quote.return_value
+        for i, side, filled, leaves, price in [
+            ("long", OrderSide.BUY, 25, 25, quote.bid_price),
+            ("short", OrderSide.SELL, 10, 50, quote.ask_price),
+        ]:
+            order = Mock(
+                side=side,
+                order_type=OrderType.LIMIT,
+                price=price,
+                is_reduce_only=False,
+                client_order_id=i,
+            )
+            order.filled_qty.as_decimal.return_value = D(filled)
+            order.leaves_qty.as_decimal.return_value = D(leaves)
+            self.books[i] = [order]
+        self.bot.chase_limit_order.side_effect = Strategy.chase_limit_order.__get__(
+            self.bot
+        )
+        make_qty = self.bot.get_perpetual.return_value.make_qty
+        self.bot.advance(self.cycle.settlement_ns - 1)
+        make_qty.assert_called_once_with(85)
+        self.bot.modify_order.assert_called_once_with(
+            "short", quantity=make_qty.return_value, price=quote.ask_price
+        )
