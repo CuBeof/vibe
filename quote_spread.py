@@ -1,6 +1,6 @@
 from spread_rules import crossed_quotes, next_cashflow
 from strategy import (
-    CYCLE_TIMER, MINUTE_NS, NS, ZERO, AdjustPositions, Cleanup, Discover,
+    CYCLE_TIMER, NS, ZERO, AdjustPositions, Cleanup, Discover,
     ExecutionMode, FundingCycle, FundingRateArbitrageStrategy, Monitor,
     MonitorPhase, PrepareTrade, Warmup, next_take_profit_target,
 )
@@ -9,7 +9,6 @@ from strategy import (
 class QuoteSpreadStrategy(FundingRateArbitrageStrategy):
     def __init__(self, config):
         super().__init__(config)
-        self.used_settlements = {}
         self.exit_deadline = None
         self.initial_volume = ZERO
         self.realized_at_entry = ZERO
@@ -43,6 +42,14 @@ class QuoteSpreadStrategy(FundingRateArbitrageStrategy):
             return None
         return [(q.bid_price.as_decimal(), q.ask_price.as_decimal()) for q in quotes]
 
+    def entry_settlement(self, ids, now):
+        cutoff = now + self.config.adverse_maker_before_secs * NS
+        rates = [self.cache.funding_rate(i) for i in ids]
+        if any(r is None or r.next_funding_ns is None for r in rates):
+            return None
+        due = min(r.next_funding_ns for r in rates)
+        return due if due > cutoff else None
+
     def candidate(self, pair, now):
         quotes = self.quotes(pair, now)
         if not quotes:
@@ -53,15 +60,8 @@ class QuoteSpreadStrategy(FundingRateArbitrageStrategy):
         long, spread = cross
         short = 1 - long
         ids = pair[long], pair[short]
-        rates = [self.cache.funding_rate(i) for i in ids]
-        event = next_cashflow(*rates, 1, 1, quotes[long][1], quotes[short][0], now)
-        if event is None:
-            return None
-        due, net = event
-        remaining = due - now
-        if (remaining > self.config.open_before_mins * MINUTE_NS
-                or self.used_settlements.get(frozenset(ids)) == due
-                or (net < 0 and remaining <= self.config.adverse_maker_before_secs * NS)):
+        due = self.entry_settlement(ids, now)
+        if due is None:
             return None
         return spread, FundingCycle(*ids, due)
 
@@ -74,7 +74,6 @@ class QuoteSpreadStrategy(FundingRateArbitrageStrategy):
             return
         super().prepare_trade(cycle, now)
         if isinstance(self.trading_state, Monitor):
-            self.used_settlements[frozenset(cycle.instruments)] = cycle.settlement_ns
             self.exit_deadline = None
             legs = [self.read_leg(i) for i in cycle.instruments]
             self.initial_volume = self.trading_state.context.sizes.initial_target * max(
@@ -119,7 +118,8 @@ class QuoteSpreadStrategy(FundingRateArbitrageStrategy):
         if forced:
             self.trading_state = forced
         elif state.phase == MonitorPhase.OPENING:
-            target = ctx.sizes.initial_target if now < ctx.cycle.settlement_ns else ZERO
+            can_open = self.entry_settlement(ids, now) == ctx.cycle.settlement_ns
+            target = ctx.sizes.initial_target if can_open else ZERO
             self.trading_state = AdjustPositions(ctx, target, not target)
         elif any(self.portfolio.is_net_flat(i) for i in ids):
             self.trading_state = AdjustPositions(ctx, ZERO, True)
@@ -146,7 +146,8 @@ class QuoteSpreadStrategy(FundingRateArbitrageStrategy):
         if not state.reduce_only and not reached:
             cycle = state.context.cycle
             quotes = self.quotes(cycle.instruments, now)
-            if now >= cycle.settlement_ns or not quotes or quotes[1][0] <= quotes[0][1]:
+            if (self.entry_settlement(cycle.instruments, now) != cycle.settlement_ns
+                    or not quotes or quotes[1][0] <= quotes[0][1]):
                 close = AdjustPositions(state.context, ZERO, True)
                 self.trading_state = close
                 self.adjust_positions(close, now)

@@ -46,6 +46,29 @@ class SpreadTests(unittest.TestCase):
             '.02' if i == "long" else '.001', 400 * NS)
         self.bot.risk_exit.side_effect = QuoteSpreadStrategy.risk_exit.__get__(self.bot)
 
+    def test_entry_requires_more_than_exit_window_on_both_venues(self):
+        self.bot.quotes.return_value = [(D(90), D(91)), (D(92), D(94))]
+        self.bot.entry_settlement.side_effect = QuoteSpreadStrategy.entry_settlement.__get__(self.bot)
+        for minutes in (3, 5, 9, 59):
+            for earlier in ("long", "short"):
+                for funding in ("-.01", ".01"):
+                    with self.subTest(minutes=minutes, earlier=earlier, funding=funding):
+                        self.bot.cache.funding_rate.side_effect = lambda i: rate(
+                            funding, (minutes if i == earlier else minutes + 60) * 60 * NS)
+                        candidate = QuoteSpreadStrategy.candidate(self.bot, ("long", "short"), 0)
+                        self.assertEqual(candidate is not None, minutes > 5)
+
+    def test_unfinished_entry_stops_at_cutoff_even_with_favorable_funding(self):
+        self.bot.cache.funding_rate.side_effect = lambda i: rate(
+            "-.01" if i == "long" else ".01", 400 * NS)
+        self.bot.entry_settlement.side_effect = QuoteSpreadStrategy.entry_settlement.__get__(self.bot)
+        self.bot.quotes.return_value = [(D(90), D(91)), (D(92), D(94))]
+        opening = AdjustPositions(self.ctx, D(5), False)
+        self.bot.trading_state = opening
+        self.assertFalse(QuoteSpreadStrategy.redirect_adjustment(self.bot, opening, 99 * NS, False, []))
+        self.assertTrue(QuoteSpreadStrategy.redirect_adjustment(self.bot, opening, 100 * NS, False, []))
+        self.bot.adjust_positions.assert_called_once_with(AdjustPositions(self.ctx, 0, True), 100 * NS)
+
     def test_maker_escalates_during_active_exit_even_if_rate_changes(self):
         self.assertIsNone(self.bot.risk_exit(self.ctx, 99 * NS))
         maker = self.bot.risk_exit(self.ctx, 100 * NS)

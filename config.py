@@ -86,18 +86,17 @@ class FundingRateArbitrageStrategyConfig(StrategyConfig):
 class QuoteSpreadConfig(FundingRateArbitrageStrategyConfig):
     def __init__(
         self,
-        open_before_mins=10,
         adverse_maker_before_secs=300,
         adverse_taker_before_secs=30,
         take_profit_rate=Decimal("0.005"),
         max_quote_age_secs=5,
         **kwargs,
     ):
-        super().__init__(open_before_mins=open_before_mins, **kwargs)
+        super().__init__(**kwargs)
         if not 0 < adverse_taker_before_secs < adverse_maker_before_secs:
             raise ValueError("Expected 0 < taker window < maker window")
-        if open_before_mins <= 0 or max_quote_age_secs <= 0 or take_profit_rate <= 0:
-            raise ValueError("Entry window, quote lifetime and profit rate must be positive")
+        if max_quote_age_secs <= 0 or take_profit_rate <= 0:
+            raise ValueError("Quote lifetime and profit rate must be positive")
         self.adverse_maker_before_secs = adverse_maker_before_secs
         self.adverse_taker_before_secs = adverse_taker_before_secs
         self.take_profit_rate = Decimal(str(take_profit_rate))
