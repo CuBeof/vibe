@@ -26,6 +26,8 @@ class QuoteSpreadStrategy(FundingRateArbitrageStrategy):
             return
         now = self.clock.timestamp_ns()
         if isinstance(self.trading_state, Discover):
+            if any(self.has_exposure(pair) for pair in self.config.instrument_ids):
+                return
             best = None
             for pair in self.config.instrument_ids:
                 candidate = self.candidate(pair, now)
@@ -65,11 +67,14 @@ class QuoteSpreadStrategy(FundingRateArbitrageStrategy):
             return None
         return spread, FundingCycle(*ids, due)
 
+    def has_exposure(self, instruments):
+        return any(self.portfolio.net_position(i) or self.open_orders(i) or self.has_inflight(i)
+                   for i in instruments)
+
     def prepare_trade(self, cycle, now):
         candidate = self.candidate(cycle.instruments, now)
         if (not candidate or candidate[1] != cycle
-                or any(self.portfolio.net_position(i) or self.open_orders(i) or self.has_inflight(i)
-                       for i in cycle.instruments)):
+                or self.has_exposure(cycle.instruments)):
             self.trading_state = Cleanup(cycle)
             return
         super().prepare_trade(cycle, now)

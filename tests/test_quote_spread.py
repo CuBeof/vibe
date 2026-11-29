@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 from quote_spread import QuoteSpreadStrategy
 from spread_rules import crossed_quotes, next_cashflow
 from strategy import (
-    NS, AdjustPositions, Context, ExecutionMode, FundingCycle, LegSnapshot,
+    CYCLE_TIMER, NS, AdjustPositions, Context, Discover, PrepareTrade, ExecutionMode, FundingCycle, LegSnapshot,
     Monitor, MonitorPhase, TradeSizes,
 )
 
@@ -45,6 +45,41 @@ class SpreadTests(unittest.TestCase):
         self.bot.cache.funding_rate.side_effect = lambda i: rate(
             '.02' if i == "long" else '.001', 400 * NS)
         self.bot.risk_exit.side_effect = QuoteSpreadStrategy.risk_exit.__get__(self.bot)
+
+    def test_only_best_pair_is_selected_until_flat_and_orders_settled(self):
+        pairs = [("a", "b"), ("c", "d"), ("e", "f")]
+        self.bot.config.instrument_ids = pairs
+        event = Obj(name=CYCLE_TIMER)
+        self.bot.clock.timestamp_ns.return_value = 0
+        self.bot.has_exposure.side_effect = QuoteSpreadStrategy.has_exposure.__get__(self.bot)
+        positions, orders, inflight = {}, {}, {}
+        self.bot.portfolio.net_position.side_effect = lambda i: positions.get(i, 0)
+        self.bot.open_orders.side_effect = lambda i: orders.get(i, [])
+        self.bot.has_inflight.side_effect = lambda i: inflight.get(i, False)
+        scores = dict(zip(pairs, (D(".01"), D(".03"), D(".02"))))
+        self.bot.candidate.side_effect = lambda pair, now: (
+            scores[pair], FundingCycle(*pair, 400 * NS))
+        self.bot.trading_state = Discover()
+        QuoteSpreadStrategy.on_time_event(self.bot, event)
+        best = FundingCycle("c", "d", 400 * NS)
+        self.assertEqual(self.bot.trading_state, PrepareTrade(best))
+        self.bot.candidate.reset_mock()
+        scores[pairs[0]] = D(".05")
+        ctx = Context(best, self.ctx.sizes)
+        for state in (PrepareTrade(best), Monitor(ctx, MonitorPhase.MANAGING),
+                      AdjustPositions(ctx, D(4), True), AdjustPositions(ctx, 0, True)):
+            self.bot.trading_state = state
+            QuoteSpreadStrategy.on_time_event(self.bot, event)
+            self.bot.candidate.assert_not_called()
+
+        self.bot.trading_state = Discover()
+        for remaining, value in ((positions, -1), (orders, ["closing"]), (inflight, True)):
+            remaining["d"] = value
+            QuoteSpreadStrategy.on_time_event(self.bot, event)
+            self.bot.candidate.assert_not_called()
+            remaining.clear()
+        QuoteSpreadStrategy.on_time_event(self.bot, event)
+        self.assertEqual(self.bot.trading_state, PrepareTrade(FundingCycle("a", "b", 400 * NS)))
 
     def test_entry_requires_more_than_exit_window_on_both_venues(self):
         self.bot.quotes.return_value = [(D(90), D(91)), (D(92), D(94))]
