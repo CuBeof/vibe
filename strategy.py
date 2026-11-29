@@ -301,10 +301,13 @@ class FundingRateArbitrageStrategy(Strategy):
             case AdjustPositions():
                 self.adjust_positions(state, now)
         if isinstance(self.trading_state, Cleanup):
-            for i in cycle.instruments:
-                self.unsubscribe_quotes(i)
-            self.clock.cancel_timer(CYCLE_TIMER)
-            self.trading_state = Discover()
+            self.finish_cycle(cycle)
+
+    def finish_cycle(self, cycle: FundingCycle) -> None:
+        for i in cycle.instruments:
+            self.unsubscribe_quotes(i)
+        self.clock.cancel_timer(CYCLE_TIMER)
+        self.trading_state = Discover()
 
     def get_perpetual(self, instrument_id: InstrumentId) -> CryptoPerpetual:
         instrument = self.cache.instrument(instrument_id)
@@ -416,6 +419,8 @@ class FundingRateArbitrageStrategy(Strategy):
             long_position=positions[0], short_position=positions[1], target=state.target
         )
         orders = [self.open_orders(i) for i in ids]
+        if self.redirect_adjustment(state, now, reached, orders):
+            return
         if reached:
             if any(self.has_inflight(i) for i in ids):
                 return
@@ -427,19 +432,6 @@ class FundingRateArbitrageStrategy(Strategy):
                 self.trading_state = Cleanup(ctx.cycle)
             else:
                 self.trading_state = Monitor(ctx, MonitorPhase.MANAGING)
-            return
-
-        age = now - ctx.cycle.settlement_ns
-        if state.mode == ExecutionMode.MAKER and (
-            (not state.reduce_only and age >= 0)
-            or (state.target and age >= self.config.force_close_after_mins * MINUTE_NS)
-            or age >= self.config.force_close_taker_after_mins * MINUTE_NS
-        ):
-            for i, book in zip(ids, orders):
-                if book and not self.has_inflight(i):
-                    self.cancel_all_orders(i)
-            phase = MonitorPhase.MANAGING if state.reduce_only else MonitorPhase.OPENING
-            self.monitor(Monitor(ctx, phase), now)
             return
 
         if state.mode == ExecutionMode.TAKER:
@@ -464,6 +456,25 @@ class FundingRateArbitrageStrategy(Strategy):
         for i, delta in zip(ids, (deltas.long_delta, deltas.short_delta)):
             if not self.has_inflight(i):
                 self.chase_limit_order(i, delta, reduce_only=state.reduce_only)
+
+    def redirect_adjustment(self, state, now, reached, orders) -> bool:
+        if reached:
+            return False
+        ctx = state.context
+        ids = ctx.cycle.instruments
+        age = now - ctx.cycle.settlement_ns
+        if state.mode == ExecutionMode.MAKER and (
+            (not state.reduce_only and age >= 0)
+            or (state.target and age >= self.config.force_close_after_mins * MINUTE_NS)
+            or age >= self.config.force_close_taker_after_mins * MINUTE_NS
+        ):
+            for i, book in zip(ids, orders):
+                if book and not self.has_inflight(i):
+                    self.cancel_all_orders(i)
+            phase = MonitorPhase.MANAGING if state.reduce_only else MonitorPhase.OPENING
+            self.monitor(Monitor(ctx, phase), now)
+            return True
+        return False
 
     def chase_limit_order(
         self, instrument_id: InstrumentId, delta: Decimal, *, reduce_only: bool

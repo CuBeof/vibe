@@ -96,7 +96,7 @@ class FlowTests(unittest.TestCase):
         self.bot.read_leg.side_effect = lambda i: leg(self.positions[i])
         self.bot.open_orders.side_effect = self.books.__getitem__
         self.bot.has_inflight.return_value = False
-        for name in ("advance", "prepare_trade", "monitor", "adjust_positions"):
+        for name in ("advance", "prepare_trade", "monitor", "adjust_positions", "redirect_adjustment", "finish_cycle"):
             getattr(self.bot, name).side_effect = getattr(Strategy, name).__get__(
                 self.bot
             )

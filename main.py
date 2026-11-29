@@ -20,8 +20,8 @@ from nautilus_trader.common import Environment
 from nautilus_trader.live import LiveNode
 from nautilus_trader.model import AccountId, TraderId
 
-from config import FundingRateArbitrageStrategyConfig
-from strategy import FundingRateArbitrageStrategy
+from config import QuoteSpreadConfig
+from quote_spread import QuoteSpreadStrategy
 
 
 async def main():
@@ -68,12 +68,11 @@ async def main():
         .build()
     )
 
-    config = FundingRateArbitrageStrategyConfig(
-        open_before_mins=5,
+    config = QuoteSpreadConfig(
         log_command=False,
         log_event=False,
     )
-    strategy = FundingRateArbitrageStrategy(config)
+    strategy = QuoteSpreadStrategy(config)
     node.add_strategy(strategy)
 
     await node.run_async()
