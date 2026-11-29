@@ -10,7 +10,6 @@ class QuoteSpreadStrategy(FundingRateArbitrageStrategy):
     def __init__(self, config):
         super().__init__(config)
         self.exit_deadline = None
-        self.initial_volume = ZERO
         self.realized_at_entry = ZERO
 
     def on_funding_rate(self, funding_rate):
@@ -80,10 +79,6 @@ class QuoteSpreadStrategy(FundingRateArbitrageStrategy):
         super().prepare_trade(cycle, now)
         if isinstance(self.trading_state, Monitor):
             self.exit_deadline = None
-            legs = [self.read_leg(i) for i in cycle.instruments]
-            self.initial_volume = self.trading_state.context.sizes.initial_target * max(
-                legs[0].bid, legs[1].ask
-            )
             self.realized_at_entry = sum(self.realized(i) for i in cycle.instruments)
 
     def realized(self, instrument):
@@ -134,7 +129,7 @@ class QuoteSpreadStrategy(FundingRateArbitrageStrategy):
                 return
             pnl = sum(p.as_decimal() for p in unrealized)
             pnl += sum(self.realized(i) for i in ids) - self.realized_at_entry
-            if pnl >= self.initial_volume * self.config.take_profit_rate:
+            if pnl >= ctx.initial_margin * self.config.take_profit_rate:
                 long, short = (self.read_leg(i) for i in ids)
                 if long and short:
                     target = next_take_profit_target(

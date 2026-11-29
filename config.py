@@ -88,11 +88,12 @@ class QuoteSpreadConfig(FundingRateArbitrageStrategyConfig):
         self,
         adverse_maker_before_secs=300,
         adverse_taker_before_secs=30,
-        take_profit_rate=Decimal("0.005"),
+        take_profit_rate=Decimal("0.01"),
         max_quote_age_secs=5,
+        notional=Decimal(50),  # Margin budget per leg (100 USDT combined).
         **kwargs,
     ):
-        super().__init__(**kwargs)
+        super().__init__(notional=notional, **kwargs)
         if not 0 < adverse_taker_before_secs < adverse_maker_before_secs:
             raise ValueError("Expected 0 < taker window < maker window")
         if max_quote_age_secs <= 0 or take_profit_rate <= 0:

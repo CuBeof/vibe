@@ -53,6 +53,7 @@ class TradeSizes:
 class Context:
     cycle: FundingCycle
     sizes: TradeSizes
+    initial_margin: Decimal = ZERO
 
 
 class MonitorPhase(Enum):
@@ -364,7 +365,7 @@ class FundingRateArbitrageStrategy(Strategy):
             f"Preparing {cycle.long_instrument_id} long / {cycle.short_instrument_id} short: "
             f"target={sizes.initial_target}, max_hedge_qty={sizes.max_hedge_qty}"
         )
-        self.trading_state = Monitor(Context(cycle, sizes), MonitorPhase.OPENING)
+        self.trading_state = Monitor(Context(cycle, sizes, 2 * notional), MonitorPhase.OPENING)
 
     def monitor(self, state: Monitor, now: int) -> None:
         ctx = state.context

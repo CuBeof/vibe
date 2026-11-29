@@ -33,12 +33,12 @@ class SpreadTests(unittest.TestCase):
 
     def setUp(self):
         self.bot = MagicMock(spec=QuoteSpreadStrategy)
-        self.ctx = Context(FundingCycle("long", "short", 400 * NS), TradeSizes(D(5), D(1)))
+        self.ctx = Context(FundingCycle("long", "short", 400 * NS), TradeSizes(D(5), D(1)), D(100))
         self.state = Monitor(self.ctx, MonitorPhase.MANAGING)
         self.bot.trading_state = self.state
         self.bot.exit_deadline = None
         self.bot.config = Obj(adverse_maker_before_secs=300, adverse_taker_before_secs=30,
-                              take_profit_rate=D(".005"))
+                              take_profit_rate=D(".01"))
         self.bot.portfolio.is_net_flat.return_value = False
         self.bot.read_leg.side_effect = lambda i: LegSnapshot(
             D(5 if i == "long" else -5), D(100), D(101), D(1), D(1), D(0))
@@ -84,7 +84,7 @@ class SpreadTests(unittest.TestCase):
     def test_entry_requires_more_than_exit_window_on_both_venues(self):
         self.bot.quotes.return_value = [(D(90), D(91)), (D(92), D(94))]
         self.bot.entry_settlement.side_effect = QuoteSpreadStrategy.entry_settlement.__get__(self.bot)
-        for minutes in (3, 5, 9, 59):
+        for minutes in (3, 5, 9, 59, 120):
             for earlier in ("long", "short"):
                 for funding in ("-.01", ".01"):
                     with self.subTest(minutes=minutes, earlier=earlier, funding=funding):
@@ -114,13 +114,12 @@ class SpreadTests(unittest.TestCase):
             AdjustPositions(self.ctx, 0, True, ExecutionMode.TAKER), 370 * NS)
 
     def test_cycle_pnl_threshold_and_holding_past_settlement(self):
-        self.bot.cache.funding_rate.side_effect = lambda i: rate('0', 800 * NS)
+        self.bot.cache.funding_rate.side_effect = lambda i: rate('-.01' if i == 'long' else '.01', 800 * NS)
         self.bot.realized_at_entry = D(100)
-        self.bot.initial_volume = D(500)
         self.bot.realized.return_value = D('50.25')
-        self.bot.portfolio.unrealized_pnl.return_value = money('.99')
+        self.bot.portfolio.unrealized_pnl.return_value = money('.249')
         QuoteSpreadStrategy.monitor(self.bot, self.state, 401 * NS)
         self.assertEqual(self.bot.trading_state, self.state)
-        self.bot.portfolio.unrealized_pnl.return_value = money('1')
+        self.bot.portfolio.unrealized_pnl.return_value = money('.25')
         QuoteSpreadStrategy.monitor(self.bot, self.state, 401 * NS)
         self.assertEqual(self.bot.trading_state, AdjustPositions(self.ctx, 4, True))

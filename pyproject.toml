@@ -10,6 +10,7 @@ dependencies = [
 
 [project.scripts]
 vibe = "main:cli"
+vibe-quote-spread = "main:quote_spread_cli"
 
 [build-system]
 requires = ["setuptools>=77"]

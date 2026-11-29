@@ -20,11 +20,12 @@ from nautilus_trader.common import Environment
 from nautilus_trader.live import LiveNode
 from nautilus_trader.model import AccountId, TraderId
 
-from config import QuoteSpreadConfig
+from config import FundingRateArbitrageStrategyConfig, QuoteSpreadConfig
+from strategy import FundingRateArbitrageStrategy
 from quote_spread import QuoteSpreadStrategy
 
 
-async def main():
+async def main(strategy_type=FundingRateArbitrageStrategy, config_type=FundingRateArbitrageStrategyConfig):
     node = (
         LiveNode.builder(
             "VIBE-001",
@@ -68,11 +69,11 @@ async def main():
         .build()
     )
 
-    config = QuoteSpreadConfig(
+    config = config_type(
         log_command=False,
         log_event=False,
     )
-    strategy = QuoteSpreadStrategy(config)
+    strategy = strategy_type(config)
     node.add_strategy(strategy)
 
     await node.run_async()
@@ -81,6 +82,10 @@ async def main():
 
 def cli() -> None:
     asyncio.run(main())
+
+
+def quote_spread_cli() -> None:
+    asyncio.run(main(QuoteSpreadStrategy, QuoteSpreadConfig))
 
 
 if __name__ == "__main__":
